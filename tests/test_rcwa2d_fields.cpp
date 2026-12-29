@@ -38,6 +38,7 @@
 #include "stablercwa/rcwa1d_conical_fields.hpp"
 #include "stablercwa/rcwa1d_fields.hpp"
 #include "stablercwa/rcwa2d_fields.hpp"
+#include "fp_compare.hpp"
 
 using namespace stablercwa;
 namespace rcwa = stablercwa::rcwa;
@@ -101,7 +102,7 @@ static int g_threads = 1;
 
 // ---------------------------------------------------------------------------------------------
 // 比较工具
-static bool same_bits(double a, double b) { return std::memcmp(&a, &b, sizeof a) == 0; }
+static bool same_bits(double a, double b) { return same_value(a, b); }
 static bool same_bits(cplx a, cplx b) { return same_bits(a.real(), b.real()) && same_bits(a.imag(), b.imag()); }
 static bool same_matrix(const Matrix& a, const Matrix& b) {
     if (a.rows() != b.rows() || a.cols() != b.cols()) return false;
@@ -1754,7 +1755,7 @@ static void test_metadata() {
         err = (std::max)({err, std::abs(m.kxm[j] - kx), std::abs(m.kyn[j] - ky), std::abs(m.kzI[j] - kzI), std::abs(m.kzII[j] - kzII)});
         CHECK(m.kxm[j].imag() == 0.0);
     }
-    CHECK(err == 0.0 && m.ky == m.kyn[static_cast<std::size_t>(r.i0)]);
+    CHECK(err <= (kFmaMayContract ? kFmaTolerance * r.k0 : 0.0) && same_value(m.ky, m.kyn[static_cast<std::size_t>(r.i0)]));
     CHECK(m.layers.size() == 3 && std::abs(m.z_bottom - (0.1 + 0.28 + 0.2)) <= 1e-15);
     const bool homog[3] = {true, false, true};
     for (std::size_t j = 0; j < 3; ++j) {

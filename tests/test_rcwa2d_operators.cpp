@@ -30,6 +30,7 @@
 
 #include "stablercwa/rcwa1d.hpp"
 #include "stablercwa/rcwa2d_operators.hpp"
+#include "fp_compare.hpp"
 
 using namespace stablercwa;
 namespace rcwa = stablercwa::rcwa;
@@ -2558,7 +2559,7 @@ static double rel_diff(const Matrix& a, const Matrix& b) {
 
 static bool same_bits(const Matrix& a, const Matrix& b) {
     return a.rows() == b.rows() && a.cols() == b.cols() &&
-           std::memcmp(a.data(), b.data(), sizeof(cplx) * static_cast<std::size_t>(a.rows()) * a.cols()) == 0;
+           same_data(a.data(), b.data(), sizeof(cplx) * static_cast<std::size_t>(a.rows()) * a.cols());
 }
 static bool same_bits(const d2::LayerOperators2D& a, const d2::LayerOperators2D& b) {
     return same_bits(a.eps, b.eps) && same_bits(a.cx, b.cx) && same_bits(a.cy, b.cy);

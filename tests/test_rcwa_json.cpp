@@ -31,6 +31,7 @@
 
 #include "stablercwa/json.hpp"
 #include "stablercwa/rcwa_json.hpp"
+#include "fp_compare.hpp"
 
 using namespace stablercwa;
 namespace rcwa = stablercwa::rcwa;
@@ -73,7 +74,7 @@ static void check_throws(bool caught, const char* file, int line, const char* te
 // ---------------------------------------------------------------------------------------------
 // 比较工具
 
-static bool same_bits(double a, double b) { return std::memcmp(&a, &b, sizeof a) == 0; }
+static bool same_bits(double a, double b) { return same_value(a, b); }
 
 // 应答里的一个数 v 与直接调用得到的 x 是否逐位相同；x 是 NaN / Inf 时应答里应当是 null。
 static bool is_number(const json::Value& v, double x) {
@@ -1267,7 +1268,7 @@ static void test_planar_single_points() {
         const json::Value tv = json::parse(rcwa::solve_json(tm));
         CHECK(planar_item_matches(tv.at("results").at(0), rcwa::Point{1.053, 66.36},
                                   rcwa::solve(example_stack(), 1.053, 66.36, 20, Polarization::TM)));
-        CHECK(!planar_item_matches(tv.at("results").at(0), rcwa::Point{1.053, 66.36}, direct));   // TE 与 TM 的结果确实不同
+        CHECK(BITS_DIFFER(planar_item_matches(tv.at("results").at(0), rcwa::Point{1.053, 66.36}, direct)));   // TE 与 TM 的结果确实不同
     }
 
     // 各种结构 × TE / TM × 请求的各种写法
@@ -1314,9 +1315,9 @@ static void test_planar_single_points() {
         const rcwa::Result base = rcwa::solve(films, 1.053, 66.36, 8, Polarization::TE);
         const rcwa::Point point{1.053, 66.36};
         CHECK(planar_item_matches(reply_for(rcwa::Options()).at("results").at(0), point, base));
-        CHECK(!planar_item_matches(reply_for(lr).at("results").at(0), point, base));
-        CHECK(!planar_item_matches(reply_for(qr_solve).at("results").at(0), point, base));
-        CHECK(!planar_item_matches(reply_for(no_pivot).at("results").at(0), point, base));
+        CHECK(BITS_DIFFER(planar_item_matches(reply_for(lr).at("results").at(0), point, base)));
+        CHECK(BITS_DIFFER(planar_item_matches(reply_for(qr_solve).at("results").at(0), point, base)));
+        CHECK(BITS_DIFFER(planar_item_matches(reply_for(no_pivot).at("results").at(0), point, base)));
         CHECK(is_int(reply_for(rcwa::Options()).at("results").at(0).at("n_eig"), 1) &&
               is_int(reply_for(dense).at("results").at(0).at("n_eig"), 21));
         const json::Value with_diag = reply_for(diag).at("results").at(0);
@@ -1357,8 +1358,8 @@ static void test_planar_sweeps_and_threads() {
         }
         CHECK(same);
         CHECK(is_int(one.at("threads"), 1) && is_int(four.at("threads"), 4));
-        CHECK(!planar_item_matches(one.at("results").at(0), points[0],
-                                   rcwa::solve(films, points[1].wavelength, points[1].theta_deg, M, Polarization::TE)));
+        CHECK(BITS_DIFFER(planar_item_matches(one.at("results").at(0), points[0],
+                                   rcwa::solve(films, points[1].wavelength, points[1].theta_deg, M, Polarization::TE))));
     }
     // 只有一个点的 points 数组、单线程与多线程（这时并行用在单次求解的内部）
     CHECK(planar_agrees(films, 30, Polarization::TE, {{1.053, 66.36}}, {}, 4));
@@ -1677,7 +1678,7 @@ static void test_conical() {
         const rcwa::ConicalResult base = rcwa::solve_conical(films, 1.053, 66.36, 17.0, 6);
         const rcwa::ConicalPoint point{1.053, 66.36, 17.0};
         CHECK(conical_item_matches(item_for(rcwa::Options()), point, base, InputSpec()));
-        CHECK(!conical_item_matches(item_for(lr), point, base, InputSpec()) && !conical_item_matches(item_for(qr_solve), point, base, InputSpec()));
+        CHECK(BITS_DIFFER(conical_item_matches(item_for(lr), point, base, InputSpec())) && BITS_DIFFER(conical_item_matches(item_for(qr_solve), point, base, InputSpec())));
         CHECK(is_int(item_for(rcwa::Options()).at("n_eig"), base.n_eig) && !is_int(item_for(dense).at("n_eig"), base.n_eig));
         CHECK(item_for(diag).at("max_eig_residual").as_double() > 0.0 && item_for(rcwa::Options()).at("max_eig_residual").as_double() == 0.0);
     }

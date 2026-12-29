@@ -24,6 +24,7 @@
 
 #include "stablercwa/eig_qr.hpp"
 #include "stablercwa/rcwa1d_conical.hpp"
+#include "fp_compare.hpp"
 
 using namespace stablercwa;
 namespace rcwa = stablercwa::rcwa;
@@ -149,15 +150,15 @@ static double jones_gap(const rcwa::ConicalResult& a, const rcwa::ConicalResult&
 
 template <class T>
 static bool same_bytes(const std::vector<T>& a, const std::vector<T>& b) {
-    return a.size() == b.size() && (a.empty() || std::memcmp(a.data(), b.data(), a.size() * sizeof(T)) == 0);
+    return a.size() == b.size() && (a.empty() || same_data(a.data(), b.data(), a.size() * sizeof(T)));
 }
 // 两个结果逐位相同（计时与计数除外）
 static bool same_bits(const rcwa::ConicalResult& a, const rcwa::ConicalResult& b) {
-    return a.orders == b.orders && same_bytes(a.kx, b.kx) && std::memcmp(&a.ky, &b.ky, sizeof(double)) == 0 &&
+    return a.orders == b.orders && same_bytes(a.kx, b.kx) && same_value(a.ky, b.ky) &&
            same_bytes(a.phi_m_deg, b.phi_m_deg) && same_bytes(a.kzI, b.kzI) && same_bytes(a.kzII, b.kzII) &&
            same_bytes(a.flux_r, b.flux_r) && same_bytes(a.flux_t, b.flux_t) && same_bytes(a.Jr, b.Jr) &&
            same_bytes(a.Jt, b.Jt) && same_bytes(a.DEr, b.DEr) && same_bytes(a.DEt, b.DEt) &&
-           std::memcmp(&a.min_abs_lambda, &b.min_abs_lambda, sizeof(double)) == 0 &&
+           same_value(a.min_abs_lambda, b.min_abs_lambda) &&
            a.degenerate_mode_warning == b.degenerate_mode_warning;
 }
 
@@ -803,7 +804,7 @@ static void test_option_equivalence() {
         qr.linear = rcwa::LinearSolver::QRHouseholder;
         const rcwa::ConicalResult rq = rcwa::solve_conical(stack, c.wavelength, c.theta, c.phi, c.M, qr);
         CHECK_LE(jones_gap(base, rq), 1e-10);
-        CHECK(gratings == 0 || !same_bits(base, rq));
+        CHECK(gratings == 0 || BITS_DIFFER(same_bits(base, rq)));
         gap_linear = worse(gap_linear, jones_gap(base, rq));
         qr.homogeneous_fast_path = false;
         CHECK_LE(jones_gap(base, rcwa::solve_conical(stack, c.wavelength, c.theta, c.phi, c.M, qr)), 1e-10);
@@ -814,7 +815,7 @@ static void test_option_equivalence() {
         const rcwa::ConicalResult rl = rcwa::solve_conical(stack, c.wavelength, c.theta, c.phi, c.M, lr);
         CHECK(rl.eig_info == 0);
         CHECK_LE(jones_gap(base, rl), 1e-9);
-        CHECK(gratings == 0 || !same_bits(base, rl));
+        CHECK(gratings == 0 || BITS_DIFFER(same_bits(base, rl)));
         gap_lr = worse(gap_lr, jones_gap(base, rl));
     }
     say("  各级 Jones 矩阵元的最大差别：快速路径开/关 %.1e；LU/QR 求解 %.1e；LR/QR 迭代 %.1e\n", gap_dense, gap_linear, gap_lr);
@@ -905,7 +906,7 @@ static void test_sweep_and_threads() {
     set_num_threads(1);
     std::vector<rcwa::ConicalResult> serial;
     for (const rcwa::ConicalPoint& p : points) serial.push_back(rcwa::solve_conical(stack, p.wavelength, p.theta_deg, p.phi_deg, M));
-    CHECK(!same_bits(serial[0], serial[1]));                  // 各点确实不同
+    CHECK(BITS_DIFFER(same_bits(serial[0], serial[1])));                  // 各点确实不同
     for (int threads : {1, 2, 4}) {
         set_num_threads(threads);
         const std::vector<rcwa::ConicalResult> swept = rcwa::sweep_conical(stack, points, M);
@@ -1002,7 +1003,7 @@ static void test_parallel_layers_and_custom_eig() {
     rcwa::Options lr;
     lr.eig = EigMethod::LR;
     const rcwa::ConicalResult rl = rcwa::solve_conical(stack, wavelength, theta, phi, M, lr);
-    CHECK(!same_bits(base, rl));                              // 确认 LR 的结果在末位上确实不同
+    CHECK(BITS_DIFFER(same_bits(base, rl)));                              // 确认 LR 的结果在末位上确实不同
     CHECK_LE(jones_gap(base, rl), 1e-9);
     // 快速路径下纯膜系不调用它
     calls = 0;
@@ -1032,8 +1033,8 @@ static void test_parallel_layers_and_custom_eig() {
     CHECK(same_bits(base, rcwa::solve_conical(stack, wavelength, theta, phi, M, both)));
     const std::vector<rcwa::ConicalResult> swept =
         rcwa::sweep_conical(stack, {{wavelength, theta, phi}, {1.06, 64.0, 12.0}, {wavelength, theta, phi}, {wavelength, theta, -12.0}}, M, both);
-    CHECK(swept.size() == 4 && same_bits(base, swept[0]) && same_bits(base, swept[2]) && !same_bits(base, swept[1]) &&
-          !same_bits(base, swept[3]));
+    CHECK(swept.size() == 4 && same_bits(base, swept[0]) && same_bits(base, swept[2]) && BITS_DIFFER(same_bits(base, swept[1])) &&
+          BITS_DIFFER(same_bits(base, swept[3])));
     set_num_threads(1);
 
     // 交给本征求解器的两个矩阵。平面内入射（φ = 0）时第一个就是 rcwa::layer_matrix 的 TE 层矩阵 Kx² − ⟦ε⟧；
