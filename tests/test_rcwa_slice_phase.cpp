@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "stablercwa/rcwa_phase.hpp"
+#include "fp_compare.hpp"
 
 using namespace stablercwa;
 namespace rc = stablercwa::rcwa;
@@ -41,7 +42,7 @@ static void close(cplx a, cplx b, double tol, double* slot = nullptr) {
 }
 
 // 逐位相同（NaN 也按位模式比较）。
-static void same(double a, double b) { ++bit_compared; if (std::memcmp(&a, &b, sizeof a) != 0) { ++bit_mismatch; CHECK(false); } else CHECK(true); }
+static void same(double a, double b) { ++bit_compared; if (!same_value(a, b)) { ++bit_mismatch; CHECK(false); } else CHECK(true); }
 static void same(cplx a, cplx b) { same(a.real(), b.real()); same(a.imag(), b.imag()); }
 
 struct Lcg {  // 确定性伪随机，保证测试可复现

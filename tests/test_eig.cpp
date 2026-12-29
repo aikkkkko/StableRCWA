@@ -213,6 +213,19 @@ static void test_residual() {
         CHECK_LE(std::abs(eig_residual(a, r) - before), 1e-16);
     }
 
+    // A 的元素接近 DBL_MAX：||A||_F 本身会上溢。错的本征值（全取 0）的残差是 1e308 / (2·1e308) = 0.5，
+    // 曾经被算成 0（有限值除以 Inf）。正确的本征对仍然是 0。
+    {
+        Matrix a(4, 4);
+        for (int k = 0; k < 4; ++k) a(k, k) = 1e308;
+        EigResult r;
+        r.values.assign(4, cplx{});
+        r.vectors = Matrix::identity(4);
+        CHECK_LE(std::abs(eig_residual(a, r) - 0.5), 1e-15);
+        r.values.assign(4, cplx(1e308, 0.0));
+        CHECK(eig_residual(a, r) == 0.0);
+    }
+
     // 与按定义直接计算的结果一致；酉变换算出的本征对残差是机器精度的小倍数
     for (int n : {3, 10, 40}) {
         const Matrix a = random_matrix(n, n, 300 + n);
@@ -327,6 +340,28 @@ static void test_orthogonality() {
         CHECK_LE(dl, 1e-6);
         CHECK_LE(eig_residual(h, qr), 1e-14);
         say("  n = %2d 的厄米矩阵：||V^H V − I||_F  QR %.1e   LR %.1e\n", n, dq, dl);
+    }
+    // 实对称矩阵的二重本征值 14（另一个是 28）：属于不同本征值的向量正交，但二重本征值的两列只张成同一个子空间，
+    // eig_qr 不在子空间里做正交化，这两列之间一般不正交（见 eig.hpp 里 orthogonality_defect 的说明）。
+    {
+        const Matrix a{{15.0, 2.0, 3.0}, {2.0, 18.0, 6.0}, {3.0, 6.0, 23.0}};
+        const EigResult r = eig(a);
+        CHECK_LE(eig_residual(a, r), 1e-14);
+        int k28 = 0;
+        for (int j = 1; j < 3; ++j)
+            if (std::abs(r.values[j] - 28.0) < std::abs(r.values[k28] - 28.0)) k28 = j;
+        CHECK_LE(std::abs(r.values[k28] - 28.0), 1e-13);
+        double cross = 0.0;
+        for (int j = 0; j < 3; ++j) {
+            if (j == k28) continue;
+            CHECK_LE(std::abs(r.values[j] - 14.0), 1e-13);
+            cplx d{};
+            for (int i = 0; i < 3; ++i) d += std::conj(r.vectors(i, k28)) * r.vectors(i, j);
+            cross = std::max(cross, std::abs(d));
+        }
+        CHECK_LE(cross, 1e-14);
+        say("  二重本征值 14、单根 28：28 的向量与 14 的两列的内积最大 %.1e；||V^H V − I||_F %.2f（重根的两列之间不正交）\n", cross,
+            orthogonality_defect(r.vectors));
     }
     // 非正规矩阵的本征向量本来就不正交
     {

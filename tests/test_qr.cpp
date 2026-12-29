@@ -19,6 +19,7 @@
 
 #include "stablercwa/lu.hpp"
 #include "stablercwa/qr.hpp"
+#include "fp_compare.hpp"
 
 using namespace stablercwa;
 
@@ -105,7 +106,7 @@ static const double kTol = 50.0 * kEps;
 static bool same_bits(const Matrix& a, const Matrix& b) {
     if (a.rows() != b.rows() || a.cols() != b.cols()) return false;
     const std::size_t bytes = sizeof(cplx) * static_cast<std::size_t>(a.rows()) * a.cols();
-    return bytes == 0 || std::memcmp(a.data(), b.data(), bytes) == 0;
+    return bytes == 0 || same_data(a.data(), b.data(), bytes);
 }
 static double orthogonality(const Matrix& q) {
     if (q.cols() == 0) return 0.0;

@@ -20,6 +20,8 @@
 //   · 极端量级的保护。凡是要用到元素量级平方的地方都先乘 2 的幂缩放（见下面“极端量级的处理”一段），
 //     正常量级下结果逐位不变。元素的绝对值在 1e-300 … 1e300 之间时（一个矩阵里大小悬殊也可以）
 //     不会因为上溢、下溢而失准；更大时内部求和可能上溢，更小（次正规数）时误差只能小到次正规数的间隔。
+//     另有两处只在快要上溢时才起作用的保护：化 Hessenberg 形时一列里元素量级相差超过约 1e300（见 kTinyLead），
+//     以及回代时 T 的元素接近 1e300（见 schur_vector_groups 里的 kBoundMax）。
 //
 // 精度是后向误差意义上的：Z^H A Z = T、A v = λ v 的偏差是 eps·||A|| 的小倍数。本征值本身准到什么程度
 // 还取决于它的条件数；比 ||A|| 小很多个量级的本征值不保证相对精度（累计位移是从整条对角线上减的）。
@@ -221,6 +223,11 @@ inline cplx unit_phase(cplx z, double& modulus) {
     return z / r;
 }
 
+// CORTH 把 u_m 加长 ||u|| 时用到 g/f = ||u|| / |u_m|。同一列对角线以下的元素量级相差超过约 1e308 时
+// （例如 1e-10 与 1e300），缩放后的 |u_m| 落进次正规数，g/f 上溢成 Inf，整个反射向量变成 NaN。
+// f < g·kTinyLead 时改用单位相位 u_m/|u_m| 加长，不形成 g/f；其余情形（包括全部正常量级）照原来的写法，结果逐位不变。
+constexpr double kTinyLead = 1e-300;
+
 // ---------------------------------------------------------------------------------------------
 // CORTH：Householder 反射化上 Hessenberg 形。
 //
@@ -244,13 +251,21 @@ inline void reduce_to_hessenberg(Matrix& a, Vector& ort) {
         }
         double g = std::sqrt(h);                      // ||u||
         const double f = std::abs(ort[m]);
+        bool tiny_lead = false;                       // g/f 会上溢（见 kTinyLead）
+        cplx lead_phase;
         if (f == 0.0) {
             ort[m] = g;
             x[m] = scale_x;
-        } else {
+        } else if (f >= g * kTinyLead) {
             h += f * g;
             g /= f;
             ort[m] *= 1.0 + g;
+        } else {
+            h += f * g;
+            double modulus;
+            lead_phase = unit_phase(ort[m], modulus);
+            ort[m] += lead_phase * g;
+            tiny_lead = true;
         }
         const cplx* u = ort.data();
         const int len = n - m;
@@ -267,7 +282,8 @@ inline void reduce_to_hessenberg(Matrix& a, Vector& ort) {
         for (int j = m; j < n; ++j) axpy(a.col(j), -std::conj(u[j]), work.data(), n);
 
         ort[m] *= scale_x;
-        x[m] *= -g;                                   // 新的次对角元 h(m, m-1)
+        if (tiny_lead) x[m] = -lead_phase * (g * scale_x);   // 新的次对角元 h(m, m-1)，同下一行，只是不经过 g/f
+        else x[m] *= -g;                                   // 新的次对角元 h(m, m-1)
     }
 }
 
@@ -292,6 +308,8 @@ inline void reduce_to_hessenberg_par(Matrix& a, Vector& ort, int parts) {
         for (int i = m; i < n; ++i) scale_x += abs1(x[i]);
         const bool reflect = scale_x != 0.0;          // 否则这一列已经是 Hessenberg 形，没有反射
         double h = 0.0, g = 0.0;
+        bool tiny_lead = false;                       // g/f 会上溢（见 kTinyLead）
+        cplx lead_phase;
         if (reflect) {
             for (int i = n - 1; i >= m; --i) {
                 ort[i] = x[i] / scale_x;
@@ -302,10 +320,16 @@ inline void reduce_to_hessenberg_par(Matrix& a, Vector& ort, int parts) {
             if (f == 0.0) {
                 ort[m] = g;
                 x[m] = scale_x;
-            } else {
+            } else if (f >= g * kTinyLead) {
                 h += f * g;
                 g /= f;
                 ort[m] *= 1.0 + g;
+            } else {
+                h += f * g;
+                double modulus;
+                lead_phase = unit_phase(ort[m], modulus);
+                ort[m] += lead_phase * g;
+                tiny_lead = true;
             }
         }
         const cplx* u = ort.data();
@@ -339,7 +363,8 @@ inline void reduce_to_hessenberg_par(Matrix& a, Vector& ort, int parts) {
         pending = true;
 
         ort[m] *= scale_x;
-        x[m] *= -g;                                   // 新的次对角元 h(m, m-1)
+        if (tiny_lead) x[m] = -lead_phase * (g * scale_x);   // 新的次对角元 h(m, m-1)，同下一行，只是不经过 g/f
+        else x[m] *= -g;                                   // 新的次对角元 h(m, m-1)
     }
     if (pending)                                      // 最后一步（m = n-2）的右乘
         for (int j = n - 2; j < n; ++j) axpy(a.col(j), -std::conj(prev_u[j]), work.data(), n);
@@ -893,13 +918,27 @@ inline void schur_tolerances(const Matrix& t, double eps, double& rel, double& t
     if (tiny == 0.0) tiny = (std::numeric_limits<double>::min)();
 }
 
+// 回代溢出保护用的列界：cmax[i] 是 T 第 i 列对角线以上各元素的实部、虚部绝对值的最大值。
+inline std::vector<double> schur_column_bounds(const Matrix& t) {
+    const int n = t.rows();
+    std::vector<double> cmax(n, 0.0);
+    for (int i = 0; i < n; ++i)
+        for (int k = 0; k < i; ++k)
+            cmax[i] = (std::max)(cmax[i], (std::max)(std::abs(t(k, i).real()), std::abs(t(k, i).imag())));
+    return cmax;
+}
+
 // 回代的第 g0 … g1-1 组（第 g 组是第 g·kBlock … 列），结果写进 v 的对应各列。T、w、Z 只读，
 // 每次调用自带一份工作区，所以各组可以分给不同的线程。
-inline void schur_vector_groups(const Matrix& t, const Vector& w, const Matrix& z, double rel, double tiny, Matrix& v, int g0, int g1) {
+inline void schur_vector_groups(const Matrix& t, const Vector& w, const Matrix& z, double rel, double tiny,
+                                const std::vector<double>& cmax, Matrix& v, int g0, int g1) {
     const int n = t.rows();
     constexpr double kQuotientMax = 1e300;            // 商的 |Re| + |Im| 不超过它就不会上溢
     constexpr double kShrink = 0x1p-512;              // 2^-512 ≈ 7.5e-155；2 的幂，乘它不引入舍入
+    constexpr double kBoundMax = 1e290;                // 累加部分的分量上界超过它就先缩小（离 DBL_MAX 留出约 1e18 倍的余量）
+    const auto part = [](const cplx& c) { return (std::max)(std::abs(c.real()), std::abs(c.imag())); };
     Matrix xs(n, kBlock);        // 一组里各列的 x_j：下标 > i 的部分是已求出的解，<= i 的部分是累加量
+    double bound[kBlock];        // 各列累加部分（下标 < i）实部、虚部绝对值的上界
     for (int g = g0; g < g1; ++g) {
         const int j0 = g * kBlock;
         const int j1 = (std::min)(n, j0 + kBlock);
@@ -907,12 +946,14 @@ inline void schur_vector_groups(const Matrix& t, const Vector& w, const Matrix& 
             cplx* x = xs.col(j - j0);
             std::copy(t.col(j), t.col(j) + j, x);
             x[j] = 1.0;
+            bound[j - j0] = cmax[j];
         }
         // 回代
         for (int i = j1 - 2; i >= 0; --i) {
             const cplx* ti = t.col(i);
             for (int j = (std::max)(j0, i + 1); j < j1; ++j) {
                 cplx* x = xs.col(j - j0);
+                double& b = bound[j - j0];
                 cplx y = w[j] - w[i];
                 if (y == cplx{}) {
                     y = tiny;
@@ -922,12 +963,23 @@ inline void schur_vector_groups(const Matrix& t, const Vector& w, const Matrix& 
                 }
                 // 分母不为零但小到商会上溢（只有它是次正规数量级时才可能）：先把整个向量缩小。
                 // 本征向量只差一个常数因子，缩小不改变结果；不处理的话这里得到 Inf，随后变成 NaN。
-                for (int pass = 0; pass < 3 && abs1(x[i]) > abs1(y) * kQuotientMax; ++pass)
+                for (int pass = 0; pass < 3 && abs1(x[i]) > abs1(y) * kQuotientMax; ++pass) {
                     for (int k = 0; k <= j; ++k) x[k] *= kShrink;
+                    b *= kShrink;
+                }
                 x[i] /= y;
                 const double tr = abs1(x[i]);
-                if (tr != 0.0 && tr + 1.0 / tr <= tr)             // 溢出控制
+                if (tr != 0.0 && tr + 1.0 / tr <= tr) {           // 溢出控制
                     for (int k = 0; k <= j; ++k) x[k] /= tr;
+                    b /= tr;
+                }
+                // 下面的累加让每个分量至多增加 2·part(x_i)·cmax[i]。T 的元素接近 1e300 时，两个约 1e308 的项相加会上溢：
+                // 可能超过 kBoundMax 就先把整个向量缩小。正常量级下 b 远小于 kBoundMax，这里一次也不缩，结果逐位不变。
+                for (int pass = 0; pass < 3 && b + 2.0 * part(x[i]) * cmax[i] > kBoundMax; ++pass) {
+                    for (int k = 0; k <= j; ++k) x[k] *= kShrink;
+                    b *= kShrink;
+                }
+                b += 2.0 * part(x[i]) * cmax[i];
                 axpy(x, x[i], ti, i);
             }
         }
@@ -956,7 +1008,7 @@ inline Matrix eigenvectors_from_schur(const Matrix& t, const Vector& w, const Ma
     double rel, tiny;
     schur_tolerances(t, eps, rel, tiny);
     Matrix v(n, n);
-    schur_vector_groups(t, w, z, rel, tiny, v, 0, (n + kBlock - 1) / kBlock);
+    schur_vector_groups(t, w, z, rel, tiny, schur_column_bounds(t), v, 0, (n + kBlock - 1) / kBlock);
     return v;
 }
 
@@ -968,6 +1020,7 @@ inline Matrix eigenvectors_from_schur_par(const Matrix& t, const Vector& w, cons
     const int groups = (n + kBlock - 1) / kBlock;
     double rel, tiny;
     schur_tolerances(t, eps, rel, tiny);
+    const std::vector<double> cmax = schur_column_bounds(t);
     Matrix v(n, n);
     const int segments = 4 * parts;
     std::vector<int> cuts;
@@ -976,7 +1029,7 @@ inline Matrix eigenvectors_from_schur_par(const Matrix& t, const Vector& w, cons
         return j0 * j0 / 2 + j0 * n + n;
     }, cuts);
     run_segments(parts, [&](int th) {
-        for (int p = th; p < segments; p += parts) schur_vector_groups(t, w, z, rel, tiny, v, cuts[p], cuts[p + 1]);
+        for (int p = th; p < segments; p += parts) schur_vector_groups(t, w, z, rel, tiny, cmax, v, cuts[p], cuts[p + 1]);
     });
     return v;
 }
@@ -1005,6 +1058,7 @@ inline Matrix eigenvectors_from_schur_par(const Matrix& t, const Vector& w, cons
 // 偶尔要三十多次；遇到 info > 0 时把 max_iter 调大重算即可。
 //
 // 非方阵、含 NaN/Inf 的矩阵、eps < 0、max_iter < 1 抛 std::invalid_argument。
+// 求得的本征向量不是有限值时（元素量级超出文件开头声明的范围）抛 std::overflow_error。
 inline EigResult eig_qr(const Matrix& a, const EigOptions& options = {}) {
     namespace q = detail::eigqr;
     if (!a.square()) throw std::invalid_argument("eig_qr: matrix must be square");
@@ -1114,8 +1168,11 @@ inline EigResult eig_qr(const Matrix& a, const EigOptions& options = {}) {
     for (int j = 0; j + 1 < n; ++j) h(j + 1, j) = 0.0;
     if (observed) notify("done", -1);
 
-    if (options.vectors)
+    if (options.vectors) {
         result.vectors = blocked ? q::eigenvectors_from_schur_par(h, w, z, eps, parts) : q::eigenvectors_from_schur(h, w, z, eps);
+        // 回代有上溢保护，文件开头声明的量级范围内不会出现非有限值；万一出现，报错而不是悄悄交出 NaN。
+        if (!result.vectors.all_finite()) throw std::overflow_error("eig_qr: eigenvectors are not finite (matrix entries out of range)");
+    }
     if (options.keep_transform) {
         result.Z = std::move(z);
         result.T = std::move(h);

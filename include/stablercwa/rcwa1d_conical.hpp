@@ -798,7 +798,11 @@ inline ConicalResult solve_conical_impl(const Stack& stack, double wavelength, d
         std::vector<EigResult> eigs(2 * static_cast<std::size_t>(eig_count));
         const auto decompose = [&](int t) {
             Matrix& a = t % 2 == 0 ? ops[t / 2].a : ops[t / 2].bc;
-            eigs[t] = options.custom_eig ? options.custom_eig(a) : stablercwa::eig(a, options.eig);
+            try {
+                eigs[t] = options.custom_eig ? options.custom_eig(a) : stablercwa::eig(a, options.eig);
+            } catch (const std::overflow_error&) {      // eig_qr：本征向量上溢（元素量级超出它声明的范围），按数值失败处理
+                throw dt::NumericalFailure{};
+            }
             if (!options.diagnostics && t % 2 != 0) a = Matrix();             // 用完就释放（诊断还要用它算残差）
         };
         if (eig_count > 0) {                            // 没有要分解的层（纯膜系）时 eig 用时严格为零

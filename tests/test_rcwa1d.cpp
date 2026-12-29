@@ -28,6 +28,7 @@
 
 #include "stablercwa/eig_qr.hpp"
 #include "stablercwa/rcwa1d.hpp"
+#include "fp_compare.hpp"
 
 using namespace stablercwa;
 namespace rcwa = stablercwa::rcwa;
@@ -468,7 +469,7 @@ static double efficiency_gap(const rcwa::Result& a, const rcwa::Result& b) {
 
 // 复振幅和效率是否逐位相同
 static bool same_bits(const rcwa::Result& a, const rcwa::Result& b) {
-    const auto same = [](const void* x, const void* y, std::size_t bytes) { return bytes == 0 || std::memcmp(x, y, bytes) == 0; };
+    const auto same = [](const void* x, const void* y, std::size_t bytes) { return bytes == 0 || same_data(x, y, bytes); };
     return a.orders == b.orders && a.R.size() == b.R.size() && a.T.size() == b.T.size() &&
            a.DEr.size() == b.DEr.size() && a.DEt.size() == b.DEt.size() &&
            same(a.R.data(), b.R.data(), a.R.size() * sizeof(cplx)) &&
@@ -789,7 +790,7 @@ static void test_sweep_and_threads() {
     set_num_threads(1);
     std::vector<rcwa::Result> serial;
     for (const rcwa::Point& p : points) serial.push_back(rcwa::solve(stack, p.wavelength, p.theta_deg, M, Polarization::TE));
-    CHECK(!same_bits(serial[0], serial[1]));                  // 各点确实不同
+    CHECK(BITS_DIFFER(same_bits(serial[0], serial[1])));                  // 各点确实不同
     for (int threads : {1, 2, 4}) {
         set_num_threads(threads);
         for (Polarization pol : {Polarization::TE, Polarization::TM}) {
@@ -880,7 +881,7 @@ static void test_parallel_layers_and_custom_eig() {
         CHECK(same_bits(base, rcwa::solve(stack, 1.053, 66.36, M, pol, custom)) && calls == 5);
         rcwa::Options lr;
         lr.eig = EigMethod::LR;
-        CHECK(!same_bits(base, rcwa::solve(stack, 1.053, 66.36, M, pol, lr)));      // 确认 LR 的结果在末位上确实不同
+        CHECK(BITS_DIFFER(same_bits(base, rcwa::solve(stack, 1.053, 66.36, M, pol, lr))));      // 确认 LR 的结果在末位上确实不同
 
         // 本征对的排列顺序、本征向量的归一和相位不影响物理结果
         rcwa::Options shuffled;
@@ -905,7 +906,7 @@ static void test_parallel_layers_and_custom_eig() {
         set_num_threads(4);
         CHECK(same_bits(base, rcwa::solve(stack, 1.053, 66.36, M, pol, both)));
         const std::vector<rcwa::Result> swept = rcwa::sweep(stack, {{1.053, 66.36}, {1.06, 64.0}, {1.053, 66.36}}, M, pol, both);
-        CHECK(swept.size() == 3 && same_bits(base, swept[0]) && same_bits(base, swept[2]) && !same_bits(base, swept[1]));
+        CHECK(swept.size() == 3 && same_bits(base, swept[0]) && same_bits(base, swept[2]) && BITS_DIFFER(same_bits(base, swept[1])));
         set_num_threads(1);
     }
 }
@@ -1010,7 +1011,7 @@ static void test_single_precision_eig() {
             CHECK(stats.changed > stats.entries / 2 && stats.not_single == 0);
             CHECK(stats.matrix_change > 1e-9 && stats.matrix_change <= 0x1p-24);
             CHECK_LE(efficiency_gap(d, f), 1e-6);
-            CHECK(!same_bits(d, f));                                               // 结果确实变了
+            CHECK(BITS_DIFFER(same_bits(d, f)));                                               // 结果确实变了
             CHECK(f.max_eig_residual > 1e-11 && f.max_eig_residual < 1e-6);      // 远大于双精度的 1e-15，如实报告
             CHECK_LE(f.max_solve_backward_error, 1e-13);                          // 线性求解仍是双精度
             worst_gap = std::max(worst_gap, efficiency_gap(d, f));
@@ -2089,12 +2090,12 @@ static void test_option_wiring() {
         rcwa::Options qr;
         qr.linear = rcwa::LinearSolver::QRHouseholder;
         const rcwa::Result rq = rcwa::solve(s, 0.83, 27.0, 12, Polarization::TE, qr);
-        CHECK(!same_bits(lu, rq));
+        CHECK(BITS_DIFFER(same_bits(lu, rq)));
         CHECK_LE(efficiency_gap(lu, rq), 1e-11);
         rcwa::Options np;
         np.linear = rcwa::LinearSolver::LUNoPivot;
         const rcwa::Result rn = rcwa::solve(s, 0.83, 27.0, 12, Polarization::TE, np);
-        CHECK(!same_bits(lu, rn) && !same_bits(rq, rn));
+        CHECK(BITS_DIFFER(same_bits(lu, rn)) && BITS_DIFFER(same_bits(rq, rn)));
     }
     // homogeneous_fast_path = false：每一层都做本征分解，每个界面、每个传播块都按稠密矩阵参加递推，没有任何捷径。
     // L 层时稠密求解的次数：L+1 个界面各 3 次（W、V 各解一次，T+ 求逆一次），最上面的块之外的 2L 个块叠加时各 1 次，
