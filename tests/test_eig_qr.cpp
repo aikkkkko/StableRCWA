@@ -1171,6 +1171,57 @@ static void test_extreme_magnitude() {
         }
     }
 
+    say("[只在快要上溢时才起作用的两处保护：回代的累加、化 Hessenberg 时一列里量级相差超过 1e300]\n");
+    {
+        // 上三角，元素约 1e300：回代里两个约 1e308 的项相加，曾经上溢成 NaN，而 info 仍是 0。
+        const Matrix t{{0.0, 1e300, 1e300, 0.0}, {0.0, 1e292, 0.0, 1e300}, {0.0, 0.0, 1e292, 1e300}, {0.0, 0.0, 0.0, 2e292}};
+        // 同一列对角线以下是 1e-10 与 1e300：缩放后 |u_m| 落进次正规数，g/f 曾经上溢，迭代不收敛、本征值全是 NaN。
+        const Matrix h{{0.0, 0.0, 0.0}, {1e-10, 1.0, 0.0}, {1e300, 0.0, 2.0}};
+        // 比例相同、元素不到 1e300 的同一种情形
+        const Matrix h2{{0.0, 0.0, 0.0}, {1e-160, 1.0, 0.0}, {1e150, 0.0, 2.0}};
+        // 同上，但 u_m 是复数，走 unit_phase 的复相位（前两个的相位只是 ±1）
+        const Matrix h3{{0.0, 0.0, 0.0}, {cplx(1e-10, -3e-10), 1.0, 0.0}, {cplx(-4e299, 7e299), 0.0, 2.0}};
+        struct Case {
+            const char* name;
+            const Matrix* a;
+            Vector values;
+        };
+        const Case cases[] = {{"回代：元素约 1e300 的上三角", &t, {0.0, 1e292, 1e292, 2e292}},
+                              {"化 Hessenberg：一列里 1e-10 与 1e300", &h, {0.0, 1.0, 2.0}},
+                              {"化 Hessenberg：一列里 1e-160 与 1e150", &h2, {0.0, 1.0, 2.0}},
+                              {"化 Hessenberg：同上，复数的 1e-10 与 1e300", &h3, {0.0, 1.0, 2.0}}};
+        for (const Case& c : cases) {
+            const int m = c.a->rows();
+            for (int n : {m, 196}) {                 // 原样（串行写法），以及放进 196 阶的左上角（分块写法）
+                Matrix a(n, n);
+                Vector expected = c.values;
+                for (int j = 0; j < m; ++j)
+                    for (int i = 0; i < m; ++i) a(i, j) = (*c.a)(i, j);
+                for (int k = m; k < n; ++k) {
+                    a(k, k) = 1.0 + k;
+                    expected.push_back(1.0 + k);
+                }
+                EigResult r;
+                bool threw = false;
+                try {
+                    r = eig_qr(a);
+                } catch (const std::overflow_error&) {
+                    threw = true;
+                }
+                CHECK(!threw);
+                if (threw) continue;
+                CHECK(r.info == 0);
+                CHECK(all_finite(r.values) && r.vectors.all_finite());
+                if (r.info != 0 || !r.vectors.all_finite()) continue;
+                const double res = eig_residual(a, r), diff = match_distance(r.values, expected) / max_abs(expected);
+                say("  %s，n = %3d：残差 %.2e，本征值相对差 %.2e\n", c.name, n, res, diff);
+                CHECK_LE(res, 1e-13);
+                CHECK_LE(diff, 1e-13);
+                CHECK_LE(unit_norm_defect(r.vectors), 1e-14);
+            }
+        }
+    }
+
     say("[有限但会在内部上溢的输入：必须结束并如实报告]\n");
     for (int n : {3, 10}) {
         const Matrix a(n, n, cplx(std::numeric_limits<double>::max(), 0.0));

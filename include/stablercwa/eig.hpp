@@ -10,6 +10,7 @@
 //   EigMethod::LR —— 带行交换的初等消元，见 eig_lr.hpp。
 #pragma once
 
+#include <algorithm>
 #include <cmath>
 #include <limits>
 #include <stdexcept>
@@ -45,12 +46,27 @@ inline double eig_residual(const Matrix& a, const EigResult& r) {
         throw std::invalid_argument("eig_residual: eigenvector matrix has wrong shape");
 
     const double inf = std::numeric_limits<double>::infinity();
-    const double anorm = norm_fro(a);
-    const Matrix av = a * r.vectors;
+    // A 的元素接近 DBL_MAX 时 ||A||_F 上溢成 Inf，dnorm / anorm 就成了 0，错的结果也会被报成残差 0。
+    // 残差对“A 与 λ 同乘一个数”不变，所以最大元素超出 2^±500 时先把 A、λ 同乘一个 2 的幂（不引入舍入），
+    // 使最大元素落在 1 附近。正常量级下不缩放，结果逐位不变。
+    double amax = 0.0;
+    for (int j = 0; j < n; ++j)
+        for (int i = 0; i < n; ++i) amax = (std::max)(amax, (std::max)(std::abs(a(i, j).real()), std::abs(a(i, j).imag())));
+    int e = 0;
+    if (amax > 0.0 && std::isfinite(amax) && !(amax > 0x1p-500 && amax < 0x1p500)) std::frexp(amax, &e);
+    Matrix scaled;
+    if (e != 0) {
+        scaled = a;
+        for (int j = 0; j < n; ++j)
+            for (int i = 0; i < n; ++i) scaled(i, j) = cplx(std::ldexp(a(i, j).real(), -e), std::ldexp(a(i, j).imag(), -e));
+    }
+    const Matrix& as = e != 0 ? scaled : a;
+    const double anorm = norm_fro(as);
+    const Matrix av = as * r.vectors;
     Vector v(static_cast<std::size_t>(n)), defect(static_cast<std::size_t>(n));
     double worst = 0.0;
     for (int j = 0; j < n; ++j) {
-        const cplx lambda = r.values[j];
+        const cplx lambda = e != 0 ? cplx(std::ldexp(r.values[j].real(), -e), std::ldexp(r.values[j].imag(), -e)) : r.values[j];
         const cplx* vj = r.vectors.col(j);
         const cplx* avj = av.col(j);
         for (int i = 0; i < n; ++i) {
@@ -68,8 +84,11 @@ inline double eig_residual(const Matrix& a, const EigResult& r) {
     return worst;
 }
 
-// ||V^H V − I||_F：各列是否标准正交。厄米（或正规）矩阵的本征向量本应两两正交，
+// ||V^H V − I||_F：各列是否标准正交。厄米（或正规）矩阵属于不同本征值的本征向量两两正交，
 // 酉变换算出来的结果保持这一点（机器精度量级），消元变换则不保证。
+// 重根（以及相差在舍入量级以内的近重根）的几列只张成同一个子空间：eig_qr 不在子空间里做正交化，这几列之间
+// 一般不正交，例如 [[15,2,3],[2,18,6],[3,6,23]] 的二重本征值 14，残差 4e-16，||V^H V − I||_F ≈ 0.21
+// （LAPACK 的通用 geev 也是如此）。所以本征值有重根时不能把 V^H 当作 V^{-1}。
 // v 没有列（例如迭代未收敛、没有本征向量）时返回 NaN。
 inline double orthogonality_defect(const Matrix& v) {
     if (v.cols() == 0) return std::numeric_limits<double>::quiet_NaN();

@@ -921,7 +921,11 @@ inline Result solve_impl(const Stack& stack, double wavelength, double theta_deg
         // 1b. 本征分解。各层互不相干，可以并行；计时取这一段的墙上时间。
         std::vector<EigResult> eigs(static_cast<std::size_t>(eig_count));
         const auto decompose = [&](int i) {
-            eigs[i] = options.custom_eig ? options.custom_eig(ops[i].a) : stablercwa::eig(ops[i].a, options.eig);
+            try {
+                eigs[i] = options.custom_eig ? options.custom_eig(ops[i].a) : stablercwa::eig(ops[i].a, options.eig);
+            } catch (const std::overflow_error&) {      // eig_qr：本征向量上溢（元素量级超出它声明的范围），按数值失败处理
+                throw dt::NumericalFailure{};
+            }
             if (!options.diagnostics) ops[i].a = Matrix();      // 层矩阵用完就释放（诊断还要用它算残差）
         };
         if (eig_count > 0) {                            // 没有要分解的层（纯膜系）时 eig 用时严格为零

@@ -473,7 +473,11 @@ inline void structured_modes(const Matrix& eps, const Matrix& cx, const Matrix& 
     EigResult e;
     {
         const auto t0 = Clock::now();
-        e = options.custom_eig ? options.custom_eig(H) : stablercwa::eig(H, options.eig);
+        try {
+            e = options.custom_eig ? options.custom_eig(H) : stablercwa::eig(H, options.eig);
+        } catch (const std::overflow_error&) {          // eig_qr：本征向量上溢，按数值失败处理（不让异常漏出 solve）
+            throw NumericalFailure2D{"本征向量上溢（层矩阵元素的量级超出本征分解声明的范围）"};
+        }
         work.timing.eig += seconds_since(t0);
     }
     if (e.info != 0) {
