@@ -30,13 +30,14 @@ if(STABLERCWA_BUILD_TESTS)
     get_filename_component(name ${src} NAME_WE)
     add_executable(${name} ${src})
     target_link_libraries(${name} PRIVATE stablercwa)
+    # 不少测试逐位比较两条等价的计算路径（单线程与多线程、直接调用与 JSON 接口等），必须关掉乘加融合：融合时同一段
+    # 源码的两份副本可以融合得不一样，与算法对错无关。GCC 在带 FMA 的目标上默认融合，-std=c++17 也一样
+    # （Ubuntu 26.04 的 GCC 默认就是 -march=x86-64-v3）。MSVC 默认 /fp:precise 不融合，不要加 /fp:contract。
+    target_compile_options(${name} PRIVATE
+      $<$<OR:$<CXX_COMPILER_ID:GNU>,$<CXX_COMPILER_ID:Clang>,$<CXX_COMPILER_ID:AppleClang>>:-ffp-contract=off>)
     add_test(NAME ${name} COMMAND ${name})
   endforeach()
-  # test_eig_qr_parallel 逐位比较新旧两份 eig_qr：必须关掉乘加融合（GCC 在带 FMA 的目标上默认融合，-std=c++17 也一样，
-  # 那时同一段源码的两份副本会融合得不一样，与算法对错无关）。MSVC 默认 /fp:precise 不融合，不要加 /fp:contract。
   if(TARGET test_eig_qr_parallel)
-    target_compile_options(test_eig_qr_parallel PRIVATE
-      $<$<OR:$<CXX_COMPILER_ID:GNU>,$<CXX_COMPILER_ID:Clang>,$<CXX_COMPILER_ID:AppleClang>>:-ffp-contract=off>)
     target_compile_definitions(test_eig_qr_parallel PRIVATE EIGQR_TEST_FP_CONTRACT_OFF)
     set_tests_properties(test_eig_qr_parallel PROPERTIES TIMEOUT 1200)
   endif()
